@@ -6,20 +6,20 @@ on:
 jobs:
   build-ios:
     runs-on: macos-15-intel
-
     steps:
-      - name: Descargar código y submódulos
+      - name: Clonar repositorio con submódulos
         uses: actions/checkout@v4
         with:
           submodules: recursive
 
-      - name: Verificar esquemas de Xcode
-        run: xcodebuild -list -project "RSDKv4 ios.xcodeproj"
-
-      - name: Compilar aplicación sin firma (.app)
+      - name: Crear Data.rsdk temporal para Xcode
         run: |
-          xcodebuild clean build \
-            -project "RSDKv4 ios.xcodeproj" \
+          mkdir -p dependencies/ios
+          touch dependencies/ios/Data.rsdk
+
+      - name: Compilar aplicación iOS sin firma
+        run: |
+          xcodebuild -project "RSDKv4 ios.xcodeproj" \
             -scheme "RSDKv4" \
             -configuration Release \
             -sdk iphoneos \
@@ -28,13 +28,14 @@ jobs:
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGNING_ALLOWED=NO
 
-      - name: Empaquetar como .ipa
+      - name: Eliminar Data.rsdk y empaquetar .ipa limpio
         run: |
+          rm -f build/Build/Products/Release-iphoneos/*.app/Data.rsdk
           mkdir -p Payload
           cp -r build/Build/Products/Release-iphoneos/*.app Payload/
           zip -r RSDKv4-Plus-iOS.ipa Payload
 
-      - name: Subir archivo .ipa
+      - name: Subir artefacto .ipa
         uses: actions/upload-artifact@v4
         with:
           name: RSDKv4-Plus-iOS
