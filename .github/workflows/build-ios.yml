@@ -12,16 +12,25 @@ jobs:
         with:
           submodules: recursive
 
-      - name: Compilar SDL2, libogg y libvorbis para iOS (arm64)
+      - name: Descargar dependencias
         run: |
-          mkdir -p dependencies/ios/include/vorbis dependencies/ios/lib
-          touch dependencies/ios/Data.rsdk
-          IOS_SDK=$(xcrun --sdk iphoneos --show-sdk-path)
-          PREFIX="$(pwd)/dependencies/ios"
+          get() { curl -fL --retry 3 "$1" -o "$2"; }
 
-          # 1. Compilar SDL2 (2.28.3)
-          curl -fL --retry 3 "https://libsdl.org/release/SDL2-2.28.3.zip" -o SDL2.zip
+          get "https://libsdl.org/release/SDL2-2.28.3.zip" SDL2.zip
           unzip -q SDL2.zip
+
+          get "https://github.com/xiph/ogg/releases/download/v1.3.6/libogg-1.3.6.tar.gz" libogg.tar.gz
+          get "https://github.com/xiph/vorbis/releases/download/v1.3.7/libvorbis-1.3.7.tar.gz" libvorbis.tar.gz
+          get "https://github.com/xiph/theora/archive/refs/tags/v1.1.1.tar.gz" libtheora.tar.gz
+
+          # CMakeLists.txt compila estas tres desde dependencies/ios/
+          for lib in libogg libvorbis libtheora; do
+            mkdir -p "dependencies/ios/$lib"
+            tar -xzf "$lib.tar.gz" -C "dependencies/ios/$lib" --strip-components=1
+          done
+
+      - name: Compilar SDL2 (librería estática)
+        run: |
           xcodebuild -project SDL2-2.28.3/Xcode/SDL/SDL.xcodeproj \
             -target "Static Library-iOS" \
             -configuration Release \
@@ -29,70 +38,157 @@ jobs:
             ARCHS=arm64 \
             ONLY_ACTIVE_ARCH=NO \
             BUILD_DIR="$(pwd)/sdl-build"
-          cp -R SDL2-2.28.3/include/* dependencies/ios/include/
-          cp sdl-build/Release-iphoneos/libSDL2.a dependencies/ios/lib/
 
-          # 2. Compilar libogg (1.3.6)
-          curl -fL --retry 3 "https://github.com/xiph/ogg/releases/download/v1.3.6/libogg-1.3.6.tar.gz" -o libogg.tar.gz
-          tar -xzf libogg.tar.gz
-          cmake -S libogg-1.3.6 -B build-ogg \
-            -DCMAKE_SYSTEM_NAME=iOS \
-            -DCMAKE_OSX_SYSROOT="$IOS_SDK" \
-            -DCMAKE_OSX_ARCHITECTURES=arm64 \
-            -DCMAKE_BUILD_TYPE=Release \
-            -DCMAKE_INSTALL_PREFIX="$PREFIX" \
-            -DCMAKE_INSTALL_LIBDIR=lib \
-            -DBUILD_SHARED_LIBS=OFF \
-            -DBUILD_TESTING=OFF
-          cmake --build build-ogg --config Release --target install
-
-          # 3. Compilar libvorbis (1.3.7)
-          curl -fL --retry 3 "https://github.com/xiph/vorbis/releases/download/v1.3.7/libvorbis-1.3.7.tar.gz" -o libvorbis.tar.gz
-          tar -xzf libvorbis.tar.gz
-          cmake -S libvorbis-1.3.7 -B build-vorbis \
-            -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
-            -DCMAKE_SYSTEM_NAME=iOS \
-            -DCMAKE_OSX_SYSROOT="$IOS_SDK" \
-            -DCMAKE_OSX_ARCHITECTURES=arm64 \
-            -DCMAKE_BUILD_TYPE=Release \
-            -DCMAKE_INSTALL_PREFIX="$PREFIX" \
-            -DCMAKE_INSTALL_LIBDIR=lib \
-            -DOGG_INCLUDE_DIR="$PREFIX/include" \
-            -DOGG_LIBRARY="$PREFIX/lib/libogg.a" \
-            -DBUILD_SHARED_LIBS=OFF
-          cmake --build build-vorbis --config Release --target install
-
-          ls -l dependencies/ios/lib
-
-      - name: Parchear rutas de OpenGL, SDL2 y Vorbis en RetroEngine.hpp
+      - name: Adaptar el código a iOS
         run: |
-          sed -i '' 's|#define RETRO_USE_HW_RENDER (1)|#define RETRO_USE_HW_RENDER (0)|g' RSDKv4/RetroEngine.hpp
-          sed -i '' 's|#include <OpenGL/gl.h>|// #include <OpenGL/gl.h>|g' RSDKv4/RetroEngine.hpp
-          sed -i '' 's|#include <OpenGL/glext.h>|// #include <OpenGL/glext.h>|g' RSDKv4/RetroEngine.hpp
-          sed -i '' 's|#include <SDL2/SDL.h>|#include "SDL.h"|g' RSDKv4/RetroEngine.hpp
-          sed -i '' 's|#include <Vorbis/vorbisfile.h>|#include "vorbis/vorbisfile.h"|g' RSDKv4/RetroEngine.hpp
+          cat > platforms/iOS.cmake <<'FIN'
+          enable_language(OBJCXX)
+
+          set(SDL_DIR ${CMAKE_SOURCE_DIR}/SDL2-2.28.3)
+
+          add_executable(RetroEngine MACOSX_BUNDLE
+              ${RETRO_FILES}
+              dependencies/mac/cocoaHelpers.mm
+              ${SDL_DIR}/src/main/uikit/SDL_uikit_main.c
+          )
+
+          set(DEP_PATH ios)
+          set(RETRO_SDL_VERSION 2)
+          set(RETRO_USE_HW_RENDER ON)
+          set(RETRO_USE_STEAM OFF)
+          set(RETRO_OUTPUT_NAME "RSDKv4")
+
+          set(COMPILE_OGG TRUE)
+          set(COMPILE_VORBIS TRUE)
+          set(COMPILE_THEORA TRUE)
+
+          set(OGG_FLAGS -O2 -fsigned-char -w)
+          set(VORBIS_FLAGS -O2 -fsigned-char -w)
+          set(THEORA_FLAGS -O2 -fsigned-char -w)
+
+          set_target_properties(RetroEngine PROPERTIES
+              CXX_STANDARD 17
+              CXX_STANDARD_REQUIRED ON
+              MACOSX_BUNDLE_INFO_PLIST ${CMAKE_SOURCE_DIR}/platforms/Info-iOS.plist.in
+          )
+
+          target_include_directories(RetroEngine PRIVATE
+              ${SDL_DIR}/include
+              dependencies/mac
+          )
+
+          target_link_libraries(RetroEngine
+              ${CMAKE_SOURCE_DIR}/sdl-build/Release-iphoneos/libSDL2.a
+              "-framework AudioToolbox"
+              "-framework AVFoundation"
+              "-framework CoreAudio"
+              "-framework CoreBluetooth"
+              "-framework CoreGraphics"
+              "-framework CoreHaptics"
+              "-framework CoreMotion"
+              "-framework Foundation"
+              "-framework GameController"
+              "-framework Metal"
+              "-framework OpenGLES"
+              "-framework QuartzCore"
+              "-framework UIKit"
+          )
+          FIN
+
+          cat > platforms/Info-iOS.plist.in <<'FIN'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+              <key>CFBundleExecutable</key><string>${MACOSX_BUNDLE_EXECUTABLE_NAME}</string>
+              <key>CFBundleIdentifier</key><string>com.rsdkv4.plus</string>
+              <key>CFBundleName</key><string>RSDKv4</string>
+              <key>CFBundlePackageType</key><string>APPL</string>
+              <key>CFBundleShortVersionString</key><string>1.3.3</string>
+              <key>CFBundleVersion</key><string>1</string>
+              <key>MinimumOSVersion</key><string>13.0</string>
+              <key>UIDeviceFamily</key><array><integer>1</integer><integer>2</integer></array>
+              <key>UILaunchScreen</key><dict/>
+              <key>UIRequiresFullScreen</key><true/>
+              <key>UIStatusBarHidden</key><true/>
+              <key>UIFileSharingEnabled</key><true/>
+              <key>LSSupportsOpeningDocumentsInPlace</key><true/>
+              <key>UISupportedInterfaceOrientations</key>
+              <array>
+                  <string>UIInterfaceOrientationLandscapeLeft</string>
+                  <string>UIInterfaceOrientationLandscapeRight</string>
+              </array>
+          </dict>
+          </plist>
+          FIN
+
+          cat > "$RUNNER_TEMP/ios_patch.py" <<'FIN'
+          import pathlib, re
+
+          def edit(path, old, new, count=1):
+              p = pathlib.Path(path)
+              s = p.read_text(encoding="utf-8", errors="surrogateescape")
+              found = s.count(old)
+              if found == 0 or (count and found != count):
+                  raise SystemExit(f"{path}: se esperaba {count or '>=1'} de {old!r}, hay {found}")
+              p.write_text(s.replace(old, new), encoding="utf-8", errors="surrogateescape")
+
+          H = "RSDKv4/RetroEngine.hpp"
+          # Detectar iOS
+          edit(H, "#elif defined __APPLE__\n#if __IPHONEOS__", "#elif defined __APPLE__\n#include <TargetConditionals.h>\n#if TARGET_OS_IPHONE")
+          # iOS usa SDL2
+          edit(H, "|| RETRO_PLATFORM == RETRO_ANDROID || RETRO_PLATFORM == RETRO_SWITCH\n#ifdef RETRO_USE_SDL2",
+                  "|| RETRO_PLATFORM == RETRO_ANDROID || RETRO_PLATFORM == RETRO_SWITCH || RETRO_PLATFORM == RETRO_iOS\n#ifdef RETRO_USE_SDL2")
+          # OpenGL ES 1.1 (mismo camino que Android, con las cabeceras de Apple)
+          edit(H, "#if RETRO_PLATFORM == RETRO_ANDROID\n#define GL_GLEXT_PROTOTYPES\n\n#include <GLES/gl.h>\n#include <GLES/glext.h>\n",
+                  "#if RETRO_PLATFORM == RETRO_ANDROID || RETRO_PLATFORM == RETRO_iOS\n#define GL_GLEXT_PROTOTYPES\n\n"
+                  "#if RETRO_PLATFORM == RETRO_iOS\n#define GLES_SILENCE_DEPRECATION\n#include <OpenGLES/ES1/gl.h>\n#include <OpenGLES/ES1/glext.h>\n"
+                  "#else\n#include <GLES/gl.h>\n#include <GLES/glext.h>\n#endif\n")
+          edit(H, "#elif RETRO_USING_SDL2\n#include <SDL2/SDL.h>\n#include <vorbis/vorbisfile.h>",
+                  '#elif RETRO_PLATFORM == RETRO_iOS\n#include <SDL.h>\n#include <vorbis/vorbisfile.h>\n#include "cocoaHelpers.hpp"\n'
+                  "#elif RETRO_USING_SDL2\n#include <SDL2/SDL.h>\n#include <vorbis/vorbisfile.h>")
+
+          # Drawing.cpp: iOS sigue las ramas de Android
+          D = "RSDKv4/Drawing.cpp"
+          edit(D, "RETRO_PLATFORM == RETRO_ANDROID", "(RETRO_PLATFORM == RETRO_ANDROID || RETRO_PLATFORM == RETRO_iOS)", 0)
+          edit(D, "RETRO_PLATFORM != RETRO_ANDROID", "RETRO_PLATFORM != RETRO_ANDROID && RETRO_PLATFORM != RETRO_iOS", 0)
+          # ...excepto el ajuste de audio, que es solo de Android
+          edit(D, '#if (RETRO_PLATFORM == RETRO_ANDROID || RETRO_PLATFORM == RETRO_iOS)\n    // This is a workaround',
+                  '#if RETRO_PLATFORM == RETRO_ANDROID\n    // This is a workaround')
+
+          # Los datos y partidas viven en Documents (visible en la app Archivos)
+          edit("dependencies/mac/cocoaHelpers.mm",
+               "NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory,",
+               "NSSearchPathForDirectoriesInDomains(NSDocumentDirectory,")
+          edit("dependencies/mac/cocoaHelpers.mm",
+               "return (char*)[applicationSupportDirectory UTF8String];",
+               "static char path[1024];\n        strlcpy(path, [applicationSupportDirectory fileSystemRepresentation], sizeof(path));\n        return path;")
+          edit("RSDKv4/main.cpp", "int main(int argc, char *argv[])\n{\n",
+               "int main(int argc, char *argv[])\n{\n#if RETRO_PLATFORM == RETRO_iOS\n    chdir(getResourcesPath());\n#endif\n")
+          edit("RSDKv4/main.cpp", '#include "RetroEngine.hpp"\n', '#include "RetroEngine.hpp"\n#ifdef __APPLE__\n#include <unistd.h>\n#endif\n')
+          edit("dependencies/mac/cocoaHelpers.hpp", "const char* getResourcesPath(void);",
+               "const char* getResourcesPath(void);\nconst char* getDocumentsPath(void);")
+          edit("dependencies/mac/cocoaHelpers.mm", '#include "cocoaHelpers.hpp"\n',
+               '#include "cocoaHelpers.hpp"\n\nconst char* getDocumentsPath(void)\n{\n    return getResourcesPath();\n}\n')
+          FIN
+          python3 "$RUNNER_TEMP/ios_patch.py"
 
       - name: Compilar aplicación iOS sin firma
         run: |
-          INC_DIR="$(pwd)/dependencies/ios/include"
-          LIB_DIR="$(pwd)/dependencies/ios/lib"
-          xcodebuild -project "RSDKv4 ios.xcodeproj" \
-            -scheme "RSDKv4" \
-            -configuration Release \
-            -sdk iphoneos \
-            -derivedDataPath build \
-            HEADER_SEARCH_PATHS="\$(inherited) ${INC_DIR}" \
-            LIBRARY_SEARCH_PATHS="\$(inherited) ${LIB_DIR}" \
-            OTHER_LDFLAGS="\$(inherited) -lSDL2 -lvorbisfile -lvorbis -logg -framework AudioToolbox -framework AVFoundation -framework CoreAudio -framework CoreGraphics -framework CoreMotion -framework Foundation -framework GameController -framework Metal -framework OpenGLES -framework QuartzCore -framework UIKit -framework CoreHaptics" \
-            CODE_SIGN_IDENTITY="" \
-            CODE_SIGNING_REQUIRED=NO \
-            CODE_SIGNING_ALLOWED=NO
+          cmake -S . -B build \
+            -DCMAKE_SYSTEM_NAME=iOS \
+            -DCMAKE_OSX_SYSROOT=iphoneos \
+            -DCMAKE_OSX_ARCHITECTURES=arm64 \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET=13.0 \
+            -DCMAKE_BUILD_TYPE=Release
+          cmake --build build --parallel "$(sysctl -n hw.ncpu)"
 
-      - name: Eliminar Data.rsdk y empaquetar .ipa limpio
+      - name: Empaquetar .ipa
         run: |
-          rm -f build/Build/Products/Release-iphoneos/*.app/Data.rsdk
+          APP=$(find build -maxdepth 2 -name "*.app" -type d | head -n 1)
+          test -n "$APP"
           mkdir -p Payload
-          cp -r build/Build/Products/Release-iphoneos/*.app Payload/
+          cp -R "$APP" Payload/
           zip -r RSDKv4-Plus-iOS.ipa Payload
 
       - name: Subir artefacto .ipa
