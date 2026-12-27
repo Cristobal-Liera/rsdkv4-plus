@@ -17,9 +17,11 @@ jobs:
           mkdir -p dependencies/ios
           touch dependencies/ios/Data.rsdk
 
-      - name: Parchear OpenGL en RetroEngine.hpp para iOS
+      - name: Desactivar OpenGL de escritorio para iOS
         run: |
-          sed -i '' 's|#include <OpenGL/gl.h>|#include <OpenGLES/ES3/gl.h>|g' RSDKv4/RetroEngine.hpp
+          sed -i '' 's|#define RETRO_USE_HW_RENDER (1)|#define RETRO_USE_HW_RENDER (0)|g' RSDKv4/RetroEngine.hpp
+          sed -i '' 's|#include <OpenGL/gl.h>|// #include <OpenGL/gl.h>|g' RSDKv4/RetroEngine.hpp
+          sed -i '' 's|#include <OpenGL/glext.h>|// #include <OpenGL/glext.h>|g' RSDKv4/RetroEngine.hpp
 
       - name: Compilar aplicación iOS sin firma
         run: |
