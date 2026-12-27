@@ -16,8 +16,8 @@ jobs:
         run: |
           mkdir -p dependencies/ios
           touch dependencies/ios/Data.rsdk
-          curl -L https://github.com -o SDL2.dmg
-          hdiutil attach SDL2.dmg -mountpoint /Volumes/SDL2
+          curl -fL "https://github.com/libsdl-org/SDL/releases/download/release-2.30.11/SDL2-2.30.11.dmg" -o /tmp/SDL2.dmg
+          hdiutil attach /tmp/SDL2.dmg -mountpoint /Volumes/SDL2
           cp -R /Volumes/SDL2/SDL2.xcframework dependencies/ios/
           hdiutil detach /Volumes/SDL2
 
