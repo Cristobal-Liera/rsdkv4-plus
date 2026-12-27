@@ -170,6 +170,13 @@ jobs:
                "const char* getResourcesPath(void);\nconst char* getDocumentsPath(void);")
           edit("dependencies/mac/cocoaHelpers.mm", '#include "cocoaHelpers.hpp"\n',
                '#include "cocoaHelpers.hpp"\n\nconst char* getDocumentsPath(void)\n{\n    return getResourcesPath();\n}\n')
+
+          # En iOS la pantalla no es el framebuffer 0: guardar el de SDL y volver siempre a ese
+          edit(D, "Engine.glContext = SDL_GL_CreateContext(Engine.window);\n",
+                  "Engine.glContext = SDL_GL_CreateContext(Engine.window);\n    glGetIntegerv(GL_FRAMEBUFFER_BINDING, &defaultFramebuffer);\n")
+          edit(D, "glBindFramebuffer(GL_FRAMEBUFFER, 0);", "glBindFramebuffer(GL_FRAMEBUFFER, defaultFramebuffer);", 2)
+          # Sin modo de alta densidad, para que puntos y píxeles coincidan (si no, la imagen sale en una esquina)
+          edit(D, "SDL_WINDOW_ALLOW_HIGHDPI | flags);", "(RETRO_PLATFORM == RETRO_iOS ? 0 : SDL_WINDOW_ALLOW_HIGHDPI) | flags);")
           FIN
           python3 "$RUNNER_TEMP/ios_patch.py"
 
